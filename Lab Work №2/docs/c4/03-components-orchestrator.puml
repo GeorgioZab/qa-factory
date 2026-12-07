@@ -1,0 +1,73 @@
+@startuml 03-components-orchestrator
+' C4-L3. Components — контейнер Orchestrator Worker (событийный воркер)
+' Сборка PNG: java -jar plantuml.jar -charset UTF-8 -tpng 03-components-orchestrator.puml
+!include <C4/C4_Component>
+
+skinparam defaultFontName "DejaVu Sans"
+LAYOUT_TOP_DOWN()
+
+title Диаграмма компонентов — контейнер Orchestrator Worker
+
+ContainerQueue(mq, "Message Broker", "RabbitMQ 3.13", "pipeline.commands, runner.jobs, runner.results")
+
+Container_Boundary(orch, "Orchestrator Worker [Python 3.12 / Celery + LangGraph]") {
+  Component(bus, "Message Bus Adapter", "Component: Celery tasks + kombu producer", "Слой входа и событий: принимает команды start/resume и результаты прогонов, публикует задания для Test Runner")
+  Component(pipe, "Pipeline Orchestrator", "Component: LangGraph StateGraph", "Прикладной сервис: ведёт тикет по состояниям NEW → … → REPORTED, повторы, BLOCKED/FAILED, проверка бюджета. FR-01, FR-02, FR-05, FR-15, FR-16")
+  Component(domain, "Pipeline Domain Model", "Component: Pydantic v2", "Доменная модель: PipelineRun, TestCase, Finding; правила переходов между состояниями, политика бюджета")
+
+  Component(a_req, "Requirements Analyst Agent", "Component: Claude Agent SDK + промпт", "TicketContext → RequirementsSpec; вопросы при неполных требованиях. FR-04, FR-05")
+  Component(a_tc, "Test Designer Agent", "Component: Claude Agent SDK + промпт", "RequirementsSpec → тест-кейсы с привязкой к критериям приёмки. FR-07")
+  Component(a_auto, "Autotest Engineer Agent", "Component: Claude Agent SDK + промпт", "Тест-кейсы → Playwright-тесты на Page Objects; до 3 попыток самоисправления. FR-09, FR-10")
+  Component(a_exp, "Exploratory Agent", "Component: Claude Agent SDK + MCP-клиент", "Исследовательская проверка через браузер, лимит 15 мин. FR-12")
+  Component(a_def, "Defect Analyst Agent", "Component: Claude Agent SDK + промпт", "Классифицирует падения: product_bug / flaky_test / env_issue; черновики баг-репортов. FR-13")
+
+  Component(llmgw, "LLM Gateway", "Component: Python, Anthropic SDK", "Единая точка вызова моделей: выбор модели по этапу, маскирование секретов, повторы, учёт токенов и стоимости. FR-17, NFR-01, NFR-04")
+  Component(repo, "Run Repository", "Component: SQLAlchemy 2.0", "Сохранение состояния прогонов, результатов этапов и журнала вызовов LLM. FR-17")
+  Component(jiraad, "Jira Adapter", "Component: httpx REST-клиент", "Чтение тикета, комментарии, создание и связывание багов. FR-03, FR-05, FR-15, FR-16")
+  Component(delivad, "Delivery Adapter", "Component: httpx + GitPython", "Развёртывание стенда через CI/CD, чтение Page Objects и пуш ветки с автотестами. FR-06, FR-09")
+}
+
+ContainerDb(db, "Operational DB", "PostgreSQL 16")
+ContainerDb(s3, "Artifact Storage", "MinIO (S3 API)")
+Container(runner, "Test Runner", "Node.js 20 + Playwright", "Playwright MCP-сервер")
+System_Ext(llm, "LLM-провайдер", "Корпоративный API")
+System_Ext(jira, "Jira", "")
+System_Ext(cicd, "CI/CD", "")
+System_Ext(git, "Git-хостинг", "")
+
+' ---------- Вход и события ----------
+BiRel_D(mq, bus, "Команды и результаты / задания на прогон", "AMQP 0-9-1")
+Rel_D(bus, pipe, "Передаёт команду или результат прогона", "in-process call")
+Rel_U(pipe, bus, "Ставит задание на прогон", "in-process call")
+
+' ---------- Оркестратор ----------
+Rel_R(pipe, domain, "Проверяет переход и бюджет", "in-process call")
+Rel(pipe, a_req, "Запускает этап", "in-process call")
+Rel(pipe, a_tc, "Запускает этап", "in-process call")
+Rel(pipe, a_auto, "Запускает этап", "in-process call")
+Rel(pipe, a_exp, "Запускает этап", "in-process call")
+Rel(pipe, a_def, "Запускает этап", "in-process call")
+Rel(pipe, repo, "Сохраняет состояние", "in-process call")
+Rel_L(pipe, jiraad, "Тикет, вопросы, баги, итоговый комментарий", "in-process call")
+Rel(pipe, delivad, "Развернуть стенд", "in-process call")
+
+' ---------- Агенты ----------
+Rel(a_req, llmgw, "Промпт + контекст", "in-process call")
+Rel(a_tc, llmgw, "Промпт + контекст", "in-process call")
+Rel(a_auto, llmgw, "Промпт + контекст", "in-process call")
+Rel(a_exp, llmgw, "Промпт + контекст", "in-process call")
+Rel(a_def, llmgw, "Промпт + контекст", "in-process call")
+Rel(a_auto, delivad, "Page Objects, пуш ветки", "in-process call")
+Rel(a_exp, runner, "Команды браузеру", "MCP (Streamable HTTP)")
+Rel(a_def, s3, "Скриншоты, трейсы, логи", "S3 API, HTTPS")
+
+' ---------- Инфраструктура ----------
+Rel(llmgw, llm, "Вызов модели", "REST API, HTTPS")
+Rel(llmgw, repo, "Журнал вызова: токены, стоимость", "in-process call")
+Rel(repo, db, "Чтение / запись", "SQL / TCP")
+Rel(jiraad, jira, "REST-запросы", "HTTPS")
+Rel(delivad, cicd, "Развёртывание, статус", "REST API, HTTPS")
+Rel(delivad, git, "clone / push", "Git over HTTPS")
+
+SHOW_LEGEND()
+@enduml

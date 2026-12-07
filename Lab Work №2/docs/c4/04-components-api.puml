@@ -1,0 +1,75 @@
+@startuml 04-components-api
+' C4-L3. Components — контейнер API Service (запрос–ответ)
+' Сборка PNG: java -jar plantuml.jar -charset UTF-8 -tpng 04-components-api.puml
+!include <C4/C4_Component>
+
+skinparam defaultFontName "DejaVu Sans"
+LAYOUT_TOP_DOWN()
+
+title Диаграмма компонентов — контейнер API Service
+
+Container(spa, "Web UI", "React 18 + TypeScript", "SPA для QA-инженера и администратора")
+System_Ext(jira, "Jira", "Отправляет webhooks")
+
+Container_Boundary(api, "API Service [Python 3.12 / FastAPI]") {
+  ' ---- API Layer ----
+  Component(c_hook, "Jira Webhook Controller", "Component: FastAPI router", "POST /webhooks/jira: проверка HMAC-подписи, фильтр событий «Ready for QA» / метка ai-qa. FR-01")
+  Component(c_runs, "Runs Controller", "Component: FastAPI router", "Ручной запуск конвейера или этапа, статус прогонов. FR-02")
+  Component(c_rev, "Review Controller", "Component: FastAPI router", "Приёмка тест-кейсов и решения по баг-репортам. FR-08, FR-14")
+  Component(c_set, "Settings Controller", "Component: FastAPI router", "Промпты, модели по этапам, лимиты (роль admin). FR-19")
+  Component(auth, "Auth Guard", "Component: FastAPI dependency + Authlib", "Проверка JWT от SSO и роли: qa / lead / admin. NFR-01")
+
+  ' ---- Application Services ----
+  Component(s_cmd, "Pipeline Command Service", "Component: Python service", "Создаёт прогон, отсекает повторные webhooks (идемпотентность), держит лимит ≤ 3 параллельных прогонов. FR-01, FR-02")
+  Component(s_rev, "Review Service", "Component: Python service", "Применяет решения QA, обязательная причина отклонения, возобновляет конвейер. FR-08, FR-14, FR-15")
+  Component(s_set, "Settings Service", "Component: Python service", "Версионирует промпты и лимиты. FR-19")
+
+  ' ---- Domain ----
+  Component(domain, "Pipeline Domain Model", "Component: Pydantic v2, общий пакет", "Те же сущности и правила переходов, что в Orchestrator Worker")
+
+  ' ---- Repositories / Integrations / Events ----
+  Component(repo, "Repositories", "Component: SQLAlchemy 2.0", "RunRepository, ReviewRepository, SettingsRepository")
+  Component(links, "Artifact Link Provider", "Component: boto3 (S3 client)", "Подписанные ссылки на скриншоты, видео и трейсы для экрана баг-репорта. FR-14")
+  Component(pub, "Command Publisher", "Component: kombu producer", "Публикует команды pipeline.start / pipeline.resume")
+}
+
+System_Ext(sso, "Корпоративный SSO", "OIDC-провайдер")
+ContainerDb(db, "Operational DB", "PostgreSQL 16")
+ContainerDb(s3, "Artifact Storage", "MinIO (S3 API)")
+ContainerQueue(mq, "Message Broker", "RabbitMQ 3.13")
+
+' ---------- Вход ----------
+Rel(jira, c_hook, "Событие по тикету", "Webhook, HTTPS")
+Rel(spa, c_runs, "Запуск, статус", "JSON / HTTPS")
+Rel(spa, c_rev, "Решения QA", "JSON / HTTPS")
+Rel(spa, c_set, "Настройки", "JSON / HTTPS")
+
+' ---------- Авторизация ----------
+Rel(c_runs, auth, "Проверка прав", "in-process call")
+Rel(c_rev, auth, "Проверка прав", "in-process call")
+Rel(c_set, auth, "Проверка прав", "in-process call")
+Rel(auth, sso, "Ключи подписи токенов", "OIDC / JWKS, HTTPS")
+
+' ---------- Контроллеры -> сервисы ----------
+Rel(c_hook, s_cmd, "Запустить конвейер", "in-process call")
+Rel(c_runs, s_cmd, "Запустить конвейер / этап", "in-process call")
+Rel(c_rev, s_rev, "Принять / отклонить", "in-process call")
+Rel(c_set, s_set, "Изменить настройки", "in-process call")
+
+' ---------- Сервисы ----------
+Rel(s_cmd, domain, "Создаёт PipelineRun", "in-process call")
+Rel(s_rev, domain, "Проверяет состояние AWAITING_HUMAN", "in-process call")
+Rel(s_cmd, repo, "Сохраняет прогон", "in-process call")
+Rel(s_rev, repo, "Сохраняет решения", "in-process call")
+Rel(s_set, repo, "Сохраняет версию", "in-process call")
+Rel(s_rev, links, "Ссылки на артефакты", "in-process call")
+Rel(s_cmd, pub, "pipeline.start", "in-process call")
+Rel(s_rev, pub, "pipeline.resume", "in-process call")
+
+' ---------- Инфраструктура ----------
+Rel(repo, db, "Чтение / запись", "SQL / TCP")
+Rel(links, s3, "Подписанные URL", "S3 API, HTTPS")
+Rel(pub, mq, "Публикует команду", "AMQP 0-9-1")
+
+SHOW_LEGEND()
+@enduml
