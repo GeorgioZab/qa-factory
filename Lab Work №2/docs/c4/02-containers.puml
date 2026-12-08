@@ -1,0 +1,64 @@
+@startuml 02-containers
+' C4-L2. Containers — QA Factory
+' Сборка PNG: java -jar plantuml.jar -charset UTF-8 -tpng 02-containers.puml
+!include <C4/C4_Container>
+
+skinparam defaultFontName "DejaVu Sans"
+LAYOUT_TOP_DOWN()
+
+title Диаграмма контейнеров — QA Factory
+
+' ---------- Люди ----------
+Person(qa, "QA-инженер", "[SH-01]")
+Person(lead, "QA-лид / исследователь", "[SH-02, SH-08]")
+Person(admin, "Администратор системы", "[SH-05]")
+
+System_Boundary(qaf, "QA Factory") {
+  Container(spa, "Web UI", "SPA: React 18 + TypeScript + Vite", "Экраны приёмки тест-кейсов и баг-репортов, ручной запуск, статус прогонов, настройки")
+  Container(api, "API Service", "API: Python 3.12 / FastAPI", "REST для Web UI, приём webhooks Jira, проверка прав, постановка команд в очередь")
+  ContainerQueue(mq, "Message Broker", "Queue: RabbitMQ 3.13", "Очереди команд и событий: pipeline.commands, runner.jobs, runner.results")
+  Container(orch, "Orchestrator Worker", "Worker: Python 3.12 / Celery + LangGraph", "Машина состояний конвейера и LLM-агенты: анализ требований, тест-дизайн, генерация автотестов, анализ дефектов, отчёт")
+  Container(runner, "Test Runner", "Worker: Node.js 20 + Playwright, изолированный Docker-контейнер", "Прогоняет автотесты на стенде, держит сессию браузера для исследовательской проверки (Playwright MCP), собирает артефакты")
+  ContainerDb(db, "Operational DB", "Database: PostgreSQL 16", "Прогоны и состояния этапов, тест-кейсы, находки, решения QA, журнал вызовов LLM, настройки")
+  ContainerDb(s3, "Artifact Storage", "Object storage: MinIO (S3 API)", "Скриншоты, видео, трейсы Playwright, логи консоли и сети")
+  Container(bi, "Metrics Dashboard", "BI: Metabase", "Дашборд эффективности: время, дефекты, точность, автономность, стоимость")
+}
+
+' ---------- Внешние системы ----------
+System_Ext(jira, "Jira", "Тикеты и баги")
+System_Ext(llm, "LLM-провайдер", "Корпоративный API")
+System_Ext(cicd, "CI/CD", "Развёртывание стендов")
+System_Ext(git, "Git-хостинг", "Репозиторий автотестов")
+System_Ext(stand, "Тестовый стенд", "Тестируемое веб-приложение")
+System_Ext(sso, "Корпоративный SSO", "OIDC-провайдер")
+
+' ---------- Люди -> контейнеры ----------
+Rel(qa, spa, "Принимает тест-кейсы, подтверждает баги, запускает этапы", "HTTPS")
+Rel(admin, spa, "Меняет промпты, модели, лимиты", "HTTPS")
+Rel(lead, bi, "Смотрит дашборд метрик", "HTTPS")
+
+' ---------- Внутренние связи ----------
+Rel_D(spa, api, "Вызывает API", "JSON / HTTPS")
+Rel_R(api, sso, "Проверяет токен и роль", "OIDC / JWKS, HTTPS")
+Rel_U(jira, api, "Событие: тикет в «Ready for QA» или метка ai-qa", "Webhook, HTTPS")
+Rel_D(api, db, "Создаёт прогоны, сохраняет решения QA, читает статусы", "SQL / TCP")
+Rel(api, s3, "Выдаёт временные ссылки на артефакты", "S3 API, HTTPS")
+Rel_D(api, mq, "Публикует команды start / resume", "AMQP 0-9-1")
+BiRel_D(mq, orch, "Доставляет команды и результаты прогонов / принимает задания на прогон", "AMQP 0-9-1")
+BiRel_D(mq, runner, "Доставляет задания на прогон / принимает результат", "AMQP 0-9-1")
+Rel_R(orch, runner, "Управляет браузером в исследовательской проверке", "MCP (Streamable HTTP)")
+Rel(orch, db, "Состояние конвейера, результаты этапов, журнал LLM", "SQL / TCP")
+Rel(orch, s3, "Читает артефакты для анализа падений", "S3 API, HTTPS")
+Rel(runner, s3, "Загружает артефакты", "S3 API, HTTPS")
+Rel(bi, db, "Читает метрики (read-only)", "SQL / TCP")
+
+' ---------- Контейнеры -> внешние системы ----------
+Rel(orch, jira, "Читает тикет; пишет вопросы, комментарий, создаёт баги", "REST API, HTTPS")
+Rel(orch, llm, "Вызовы моделей", "REST API, HTTPS")
+Rel(orch, cicd, "Разворачивает стенд, проверяет статус", "REST API, HTTPS")
+Rel(orch, git, "Читает Page Objects, пушит ветку с автотестами", "Git over HTTPS")
+Rel(runner, git, "Забирает ветку с автотестами", "Git over HTTPS")
+Rel(runner, stand, "Прогон тестов, работа браузера", "HTTPS")
+
+SHOW_LEGEND()
+@enduml
