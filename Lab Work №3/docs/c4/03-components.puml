@@ -1,0 +1,78 @@
+@startuml 03-components
+' C4-L3. Components — контейнер API Service (из ЛР №2). Оранжевым выделены компоненты среза UC-14 [FR-14], код которых показан в ЛР №3
+' Сборка PNG: java -jar plantuml.jar -charset UTF-8 -tpng 03-components.puml
+!include <C4/C4_Component>
+
+skinparam defaultFontName "DejaVu Sans"
+LAYOUT_TOP_DOWN()
+AddElementTag("slice", $bgColor="#E8590C", $borderColor="#A63E06", $fontColor="#FFFFFF", $legendText="компонент среза UC-14 (код в ЛР №3)")
+AddRelTag("slice", $textColor="#A63E06", $lineColor="#E8590C", $lineThickness=2, $legendText="вызов в срезе UC-14")
+
+title Диаграмма компонентов — API Service (выделен срез UC-14 «Подтверждение баг-репорта»)
+
+Container(spa, "Web UI", "React 18 + TypeScript + Vite", "SPA для QA-инженера и администратора")
+System_Ext(jira, "Jira", "Отправляет webhooks")
+
+Container_Boundary(api, "API Service [Go 1.24 / net/http]") {
+  ' ---- API Layer ----
+  Component(c_hook, "Jira Webhook Controller", "Component: net/http handler", "POST /webhooks/jira: проверка HMAC-подписи, фильтр событий «Ready for QA» / метка ai-qa. FR-01")
+  Component(c_runs, "Runs Controller", "Component: net/http handler", "Ручной запуск конвейера или этапа, статус прогонов. FR-02")
+  Component(c_rev, "Review Controller", "Component: net/http handler", "Приёмка тест-кейсов и решения по баг-репортам. FR-08, FR-14", $tags="slice")
+  Component(c_set, "Settings Controller", "Component: net/http handler", "Промпты, модели по этапам, лимиты (роль admin). FR-19")
+  Component(auth, "Auth Guard", "Component: net/http middleware, JWT (OIDC)", "Проверка JWT от SSO и роли: qa / lead / admin. NFR-01", $tags="slice")
+
+  ' ---- Application Services ----
+  Component(s_cmd, "Pipeline Command Service", "Component: Go service", "Создаёт прогон, отсекает повторные webhooks (идемпотентность), держит лимит ≤ 3 параллельных прогонов. FR-01, FR-02")
+  Component(s_rev, "Review Service", "Component: Go service", "Применяет решения QA, обязательная причина отклонения, возобновляет конвейер. FR-08, FR-14, FR-15", $tags="slice")
+  Component(s_set, "Settings Service", "Component: Go service", "Версионирует промпты и лимиты. FR-19")
+
+  ' ---- Domain ----
+  Component(domain, "Pipeline Domain Model", "Component: Go-пакет domain, общий с оркестратором", "Те же сущности и правила переходов, что в Orchestrator Worker", $tags="slice")
+
+  ' ---- Repositories / Integrations / Events ----
+  Component(repo, "Repositories", "Component: pgx v5 + goose-миграции", "RunRepository, ReviewRepository, SettingsRepository", $tags="slice")
+  Component(links, "Artifact Link Provider", "Component: minio-go (S3 client)", "Подписанные ссылки на скриншоты, видео и трейсы для экрана баг-репорта. FR-14")
+  Component(pub, "Command Publisher", "Component: Transactional Outbox + amqp091-go", "Команда пишется в таблицу outbox в транзакции решения; фоновый relay отправляет её в RabbitMQ", $tags="slice")
+}
+
+System_Ext(sso, "Корпоративный SSO", "OIDC-провайдер")
+ContainerDb(db, "Operational DB", "PostgreSQL 16")
+ContainerDb(s3, "Artifact Storage", "MinIO (S3 API)")
+ContainerQueue(mq, "Message Broker", "RabbitMQ 3.13")
+
+' ---------- Вход ----------
+Rel(jira, c_hook, "Событие по тикету", "Webhook, HTTPS")
+Rel(spa, c_runs, "Запуск, статус", "JSON / HTTPS")
+Rel(spa, c_rev, "Решения QA", "JSON / HTTPS", $tags="slice")
+Rel(spa, c_set, "Настройки", "JSON / HTTPS")
+
+' ---------- Авторизация ----------
+Rel(c_runs, auth, "Проверка прав", "in-process call")
+Rel(c_rev, auth, "Проверка прав", "in-process call", $tags="slice")
+Rel(c_set, auth, "Проверка прав", "in-process call")
+Rel(auth, sso, "Ключи подписи токенов", "OIDC / JWKS, HTTPS")
+
+' ---------- Контроллеры -> сервисы ----------
+Rel(c_hook, s_cmd, "Запустить конвейер", "in-process call")
+Rel(c_runs, s_cmd, "Запустить конвейер / этап", "in-process call")
+Rel(c_rev, s_rev, "Принять / отклонить", "in-process call", $tags="slice")
+Rel(c_set, s_set, "Изменить настройки", "in-process call")
+
+' ---------- Сервисы ----------
+Rel(s_cmd, domain, "Создаёт PipelineRun", "in-process call")
+Rel(s_rev, domain, "Проверяет состояние AWAITING_HUMAN", "in-process call", $tags="slice")
+Rel(s_cmd, repo, "Сохраняет прогон", "in-process call")
+Rel(s_rev, repo, "Сохраняет решения", "in-process call", $tags="slice")
+Rel(s_set, repo, "Сохраняет версию", "in-process call")
+Rel(s_rev, links, "Ссылки на артефакты", "in-process call")
+Rel(s_cmd, pub, "pipeline.start", "in-process call")
+Rel(s_rev, pub, "pipeline.resume (Enqueue в той же транзакции)", "in-process call", $tags="slice")
+
+' ---------- Инфраструктура ----------
+Rel(repo, db, "Чтение / запись", "SQL / TCP", $tags="slice")
+Rel(links, s3, "Подписанные URL", "S3 API, HTTPS")
+Rel(pub, db, "Пишет и забирает outbox", "SQL / TCP", $tags="slice")
+Rel(pub, mq, "Публикует команду", "AMQP 0-9-1, publisher confirms", $tags="slice")
+
+SHOW_LEGEND()
+@enduml

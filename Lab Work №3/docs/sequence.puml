@@ -1,0 +1,146 @@
+@startuml sequence
+' Диаграмма последовательности — UC-14 [FR-14] «Подтверждение баг-репорта»
+' Участники — компоненты C4 контейнера API Service (ЛР №2), в скобках — тип/функция в коде (backend/, web/).
+' Сборка PNG: java -jar plantuml.jar -charset UTF-8 -tpng sequence.puml
+
+skinparam defaultFontName "DejaVu Sans"
+skinparam shadowing false
+skinparam sequenceMessageAlign left
+skinparam responseMessageBelowArrow true
+skinparam ParticipantPadding 8
+skinparam BoxPadding 6
+skinparam sequence {
+  ParticipantBackgroundColor #FFFFFF
+  ParticipantBorderColor #4A6FA5
+  LifeLineBorderColor #9AAFCF
+  GroupBorderColor #A63E06
+  GroupHeaderFontColor #A63E06
+}
+autonumber "<b>[0]"
+
+title UC-14 [FR-14] Подтверждение / отклонение баг-репорта — QA-инженер отклоняет последний черновик
+
+actor "QA-инженер\n[SH-01]" as QA
+participant "Web UI\n[React + TS]\n(ReviewPage,\napi.decide)" as UI
+box "API Service [Go 1.24 / net/http]" #FFF4E6
+  participant "Auth Guard\n(requireRole)" as AG
+  participant "Review Controller\n(server.decide)" as RC
+  participant "Review Service\n(review.Service)" as RS
+  participant "Pipeline Domain Model\n(PipelineRun, Finding,\nRejectPolicy)" as DM
+  participant "Repositories\n(postgres.Store,\ntxStore)" as RP
+  participant "Command Publisher\n(Outbox.Enqueue,\noutbox.Relay,\nrabbitmq.Publisher)" as CP
+end box
+database "Operational DB\n[PostgreSQL 16]" as DB
+queue "Message Broker\n[RabbitMQ 3.13]" as MQ
+
+QA -> UI : нажимает «Отклонить…»,\nвводит причину, «Отклонить»
+UI -> AG : POST /api/runs/{runID}/findings/{findingID}/decision\nAuthorization: Bearer <token>\n{"decision": "reject", "reason": "..."}
+activate AG
+AG -> AG : tokens.Verify(ctx, token)\nslices.Contains(roles{qa, lead}, reviewer.Role)
+break токена нет / неверный / роль не qa и не lead
+  AG --> UI : 401 Unauthorized | 403 Forbidden\n{"error", "detail"}
+  UI --> QA : «Нужно войти» | «Решения принимают только QA и лиды»
+end
+AG -> RC : decide(w, r) — Reviewer{ID, Email, Role} в r.Context()
+deactivate AG
+activate RC
+RC -> RC : pathID(r, "runID"), pathID(r, "findingID")\njson.Decoder(MaxBytesReader 16 KiB).Decode(&req)
+
+RC -> RS : Decide(ctx, runID, findingID,\nDecisionCommand{Kind: reject, Reason}, reviewer)
+activate RS
+RS -> RP : InTx(ctx, fn)
+activate RP
+RP -> DB : BEGIN
+DB --> RP : ok
+
+RP -> RS : fn(tx)
+RS -> RP : tx.GetRun(ctx, runID)
+RP -> DB : SELECT r.id, t.jira_key, r.state\nFROM pipeline_run r JOIN ticket t ...\nWHERE r.id = $1
+DB --> RP : строка | pgx.ErrNoRows
+RP --> RS : PipelineRun | domain.ErrNotFound
+break прогона нет (ErrNotFound)
+  RS --> RP : fn вернул ошибку
+  RP -> DB : ROLLBACK
+  RP --> RS : ErrNotFound
+  RS --> RC : ErrNotFound
+  RC --> UI : 404 Not Found {"error": "NotFound"}
+  UI --> QA : «Прогон или находка не найдены»
+end
+
+RS -> DM : run.EnsureAwaitingReview()
+activate DM
+break run.State ≠ awaiting_human
+  DM --> RS : ErrInvalidState
+  RS --> RP : fn вернул ошибку
+  RP -> DB : ROLLBACK
+  RS --> RC : ErrInvalidState
+  RC --> UI : 409 Conflict {"error": "InvalidState"}
+  UI --> QA : «Прогон сейчас не ждёт решения QA»
+end
+DM --> RS : nil
+deactivate DM
+
+RS -> RP : tx.LockFinding(ctx, runID, findingID)
+RP -> DB : SELECT id, run_id, title, ... FROM finding\nWHERE id = $1 AND run_id = $2 FOR UPDATE
+DB --> RP : строка (заблокирована до конца транзакции)
+RP --> RS : Finding{Status: draft}
+
+RS -> DM : policies.For(reject)
+activate DM
+DM --> RS : RejectPolicy
+RS -> DM : policy.Apply(&finding, cmd, reviewer, now().UTC())
+DM -> DM : finding.Reject(reason)
+
+alt причина пустая (ErrInvalidDecision) или решение уже есть (ErrAlreadyDecided)
+  DM --> RS : ErrInvalidDecision | ErrAlreadyDecided
+  RS --> RP : fn вернул ошибку
+  RP -> DB : ROLLBACK
+  RS --> RC : доменная ошибка
+  RC --> UI : 422 Unprocessable Entity | 409 Conflict\n(writeError: таблица statusByError)
+  UI --> QA : кнопка «Отклонить» неактивна без причины |\n«Уже решено — список обновлён»
+else правила выполнены
+  DM --> RS : ReviewDecision{FindingID, ReviewerID,\nKind: reject, Reason, DecidedAt}
+  deactivate DM
+
+  RS -> RP : tx.SaveDecision(ctx, finding, decision)
+  RP -> DB : UPDATE finding SET status = 'rejected', title = $3 WHERE id = $1\nINSERT INTO review_decision (finding_id, reviewer_id,\ndecision, reason, decided_at)
+  DB --> RP : ok
+  RP --> RS : nil
+  RS -> RP : tx.CountPending(ctx, runID)
+  RP -> DB : SELECT count(*) FROM finding\nWHERE run_id = $1 AND status = 'draft'
+  DB --> RP : 0
+  RP --> RS : pending = 0
+
+  opt pending == 0 — решены все черновики
+    RS -> CP : tx.Enqueue(ctx, "pipeline.commands", "pipeline.resume",\nResumePipeline{RunID, Reason: "review_completed"})
+    activate CP
+    CP -> DB : INSERT INTO outbox (queue, type, payload)\n— та же транзакция
+    DB --> CP : ok
+    CP --> RS : nil
+    deactivate CP
+  end
+
+  RS --> RP : fn вернул nil
+  RP -> DB : COMMIT
+  DB --> RP : ok
+  RP --> RS : nil
+  deactivate RP
+  RS --> RC : Result{FindingID, Status: rejected,\nPendingFindings: 0, PipelineResumed: true}
+  deactivate RS
+  RC --> UI : 200 OK\n{"finding_id", "status", "pending_findings", "pipeline_resumed"}
+  deactivate RC
+  UI --> QA : карточка «отклонён»,\n«Все решения приняты — конвейер продолжает работу»
+end
+
+== Асинхронно, после ответа: outbox.Relay раз в секунду ==
+
+CP -> DB : BEGIN; SELECT id, queue, type, payload FROM outbox\nWHERE published_at IS NULL ORDER BY id LIMIT 50\nFOR UPDATE SKIP LOCKED
+activate CP
+DB --> CP : [Message{queue: pipeline.commands, type: pipeline.resume}]
+CP -> MQ : PublishWithDeferredConfirm("pipeline.commands",\nType: "pipeline.resume", Persistent, body)
+MQ --> CP : confirm (ack)
+CP -> DB : UPDATE outbox SET published_at = now()\nWHERE id = ANY($1); COMMIT
+DB --> CP : ok
+deactivate CP
+
+@enduml

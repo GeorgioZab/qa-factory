@@ -1,0 +1,53 @@
+:root {
+  --bg: #f6f7f9;
+  --card: #fff;
+  --text: #1d2330;
+  --muted: #6b7385;
+  --line: #e3e6ec;
+  --accent: #e8590c;
+  --ok: #2b8a3e;
+  --bad: #c92a2a;
+  --info: #1c64c4;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1 { font-size: 1.6rem; margin: 0; }
+.page { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+.page__head { margin-bottom: 20px; }
+.muted { color: var(--muted); margin: 4px 0 0; }
+.list { display: grid; gap: 16px; }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; border-left: 4px solid var(--accent); }
+.card--confirmed { border-left-color: var(--ok); }
+.card--rejected { border-left-color: var(--bad); opacity: .8; }
+.card__head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.card__title { font-size: 1.05rem; margin: 0 0 8px; }
+.card__body { display: grid; grid-template-columns: 110px 1fr; gap: 4px 12px; margin: 12px 0; }
+.card__body dt { color: var(--muted); }
+.card__body dd { margin: 0; }
+.pre { white-space: pre-line; }
+
+.badge { font-variant-numeric: tabular-nums; color: var(--muted); }
+.status { font-size: .8rem; padding: 2px 8px; border-radius: 99px; background: #fff4e6; color: var(--accent); }
+.status--confirmed { background: #ebfbee; color: var(--ok); }
+.status--rejected { background: #fff5f5; color: var(--bad); }
+
+.field { display: grid; gap: 4px; width: 100%; }
+.field span { font-size: .85rem; color: var(--muted); }
+.field input, .field textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; width: 100%; }
+.field input:focus, .field textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.actions--reject { display: grid; gap: 10px; }
+.btn { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn--primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn--danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+
+.banner { padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; }
+.banner--error { background: #fff5f5; color: var(--bad); }
+.banner--info { background: #e7f0fd; color: var(--info); }
+.banner--success { background: #ebfbee; color: var(--ok); }

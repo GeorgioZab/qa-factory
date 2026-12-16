@@ -1,0 +1,18 @@
+# Go
+/backend/bin/
+*.test
+*.out
+
+# Node
+node_modules/
+/web/dist/
+
+# Окружение
+.env
+.env.*
+!.env.example
+
+# Редакторы и ОС
+.idea/
+.vscode/
+.DS_Store

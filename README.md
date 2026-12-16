@@ -9,7 +9,7 @@
 |---|------|-----------|
 | 1 | Формулирование требований к программной системе | [отчёт](<Lab Work №1/docs/LAB_1_REPORT.md>) |
 | 2 | C4 model для проектирования архитектуры программной системы | [отчёт](<Lab Work №2/docs/LAB_2_REPORT.md>) |
-| 3 | — | — |
+| 3 | Принципы проектирования на уровне методов и классов | [отчёт](<Lab Work №3/docs/LAB_3_REPORT.md>), код — [`backend/`](backend/), [`web/`](web/) |
 | 4 | — | — |
 | 5 | — | — |
 | 6 | — | — |
@@ -41,3 +41,64 @@
 - код и тикеты компании не должны утекать: доступ к LLM только через корпоративный API, никаких действий на production;
 - у команды уже есть CI/CD, репозиторий автотестов (Playwright + TypeScript) и внутренний инструмент-«фабрика», на стек которых стоит опираться;
 - бюджет на LLM ограничен, стоимость тестирования одной задачи — отдельная метрика.
+
+---
+
+## Код проекта
+
+Код рабочего проекта лежит в корне репозитория, лабораторные ссылаются на него. Каждая лабораторная добавляет к проекту новый срез.
+
+| Папка | Что внутри | Стек |
+|-------|-----------|------|
+| [`backend/`](backend/) | API Service: REST, доменная модель, PostgreSQL, outbox → RabbitMQ | Go 1.24, net/http, pgx, goose, amqp091-go |
+| [`web/`](web/) | Web UI: ревью баг-репортов | TypeScript, React 18, Vite, Vitest |
+| [`deploy/`](deploy/) | Локальный стенд со всеми контейнерами | Docker Compose, PostgreSQL 16, RabbitMQ 3.13, nginx |
+
+Сейчас реализован сценарий **UC-14 «Подтверждение баг-репорта»** (ЛР №3): QA видит черновики багов прогона, подтверждает или отклоняет каждый. Последнее решение ставит команду `pipeline.resume` в очередь `pipeline.commands`.
+
+### Запуск в Docker
+
+```bash
+docker compose -f deploy/docker-compose.yml up --build
+```
+
+- UI: <http://localhost:3000/?run=1>
+- API: <http://localhost:8080/healthz>
+- RabbitMQ: <http://localhost:15672> (guest / guest)
+
+Демо-сценарий через curl (все ответы API: 200, 401, 403, 409, 422):
+
+```bash
+API=http://localhost:8080 backend/scripts/demo.sh
+```
+
+Тестовые токены: `qa-token` (роль QA), `admin-token` (роль admin, решения принимать не может). Пока нет SSO, UI берёт токен из `?token=` или из сборки.
+
+### Разработка без Docker
+
+Нужны Go 1.24+, Node 22+, запущенные PostgreSQL и RabbitMQ.
+
+```bash
+# backend
+cd backend
+export DATABASE_URL="postgres://postgres@localhost:5432/qa_factory?sslmode=disable"
+export AMQP_URL="amqp://guest:guest@localhost:5672/"
+export DEV_TOKENS="qa-token=1:qa@example.com:qa,admin-token=2:admin@example.com:admin"
+go run ./cmd/devseed   # миграции + демо-данные
+go run ./cmd/api       # :8080
+
+# web (в другом терминале)
+cd web
+npm ci
+npm run dev            # http://localhost:5173/?run=1&token=qa-token
+```
+
+### Тесты
+
+```bash
+cd backend && go test ./...      # юнит-тесты; без БД интеграционные пропускаются
+TEST_DATABASE_URL=... TEST_AMQP_URL=... go test -p 1 ./...   # с PostgreSQL и RabbitMQ
+cd web && npm test
+```
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) прогоняет всё это на каждый PR, с PostgreSQL и RabbitMQ в сервис-контейнерах.

@@ -95,13 +95,15 @@ QA Factory — внутренний сервис отдела тестирова
 | Контейнер | Тип | Технология | Назначение | Какие FR покрывает |
 |---|---|---|---|---|
 | Web UI | Container: SPA | React 18 + TypeScript + Vite | Экраны ручного запуска, приёмки тест-кейсов и баг-репортов, настроек | FR-02, FR-08, FR-14, FR-19 |
-| API Service | Container: API | Python 3.12 / FastAPI | REST для Web UI, приём webhooks Jira, проверка прав, постановка команд в очередь | FR-01, FR-02, FR-08, FR-14, FR-15 (запуск), FR-19 |
+| API Service | Container: API | Go 1.24 / net/http + pgx | REST для Web UI, приём webhooks Jira, проверка прав, постановка команд в очередь | FR-01, FR-02, FR-08, FR-14, FR-15 (запуск), FR-19 |
 | Message Broker | Container: Queue | RabbitMQ 3.13 | Надёжные очереди `pipeline.commands`, `runner.jobs`, `runner.results` между процессами | — (транспорт; NFR-03) |
-| Orchestrator Worker | Container: Worker | Python 3.12 / Celery + LangGraph | Машина состояний конвейера и LLM-агенты, интеграции с Jira, CI/CD, Git, LLM | FR-03…FR-07, FR-09, FR-10, FR-12, FR-13, FR-15, FR-16, FR-17 |
-| Test Runner | Container: Worker | Node.js 20 + Playwright, изолированный Docker-контейнер | Прогон автотестов, браузерная сессия для исследовательской проверки (Playwright MCP-сервер), сбор артефактов | FR-11, FR-12 |
+| Orchestrator Worker | Container: Worker | Go 1.24 / anthropic-sdk-go | Машина состояний конвейера и LLM-агенты, интеграции с Jira, CI/CD, Git, LLM | FR-03…FR-07, FR-09, FR-10, FR-12, FR-13, FR-15, FR-16, FR-17 |
+| Test Runner | Container: Worker | Node.js 22 + TypeScript + Playwright, изолированный Docker-контейнер | Прогон автотестов, браузерная сессия для исследовательской проверки (Playwright MCP-сервер), сбор артефактов | FR-11, FR-12 |
 | Operational DB | Container: Database | PostgreSQL 16 | Прогоны и состояния этапов, тест-кейсы, находки, решения QA, журнал вызовов LLM, настройки | — (хранение для FR-17, FR-18) |
 | Artifact Storage | Container: Object storage | MinIO (S3 API) | Скриншоты, видео, трейсы Playwright, логи консоли и сети | — (хранение для FR-11) |
 | Metrics Dashboard | Container: BI | Metabase | Дашборд эффективности поверх PostgreSQL (read-only пользователь БД) | FR-18 |
+
+**Почему такой стек.** Сервисы на **Go**: один статический бинарник на контейнер, мало памяти, простая конкурентность для воркера, который параллельно ведёт несколько прогонов (NFR-02, NFR-03), и официальный `anthropic-sdk-go` для вызова моделей. Машина состояний конвейера написана явно, таблицей переходов, без агентного фреймворка: состояний около десяти, и их проще читать и тестировать в коде, чем в чужой библиотеке. Web UI и Test Runner на **TypeScript**: Runner исполняет автотесты из репозитория команды, а они написаны на Playwright + TypeScript (контекст из постановки задачи), поэтому другой язык там означал бы второй стек тестов.
 
 ### Выбор архитектурного стиля — сравнение
 
@@ -112,7 +114,7 @@ QA Factory — внутренний сервис отдела тестирова
 | Стиль | Решение | Причина |
 |---|---|---|
 | Многослойный монолит | Отклонён | Долгие LLM- и браузерные задачи в одном процессе с API; нет изоляции сгенерированного кода (NFR-01, NFR-02, NFR-03) |
-| Конвейер (pipes and filters) | Использован внутри оркестратора, но не как стиль развёртывания | Этапы — это «фильтры» с JSON-контрактами, но им нужны разные среды выполнения (Python и Node.js + браузер) |
+| Конвейер (pipes and filters) | Использован внутри оркестратора, но не как стиль развёртывания | Этапы — это «фильтры» с JSON-контрактами, но им нужны разные среды выполнения (Go и Node.js + браузер) |
 | Микроядро (microkernel) | Отклонён | Агенты похожи на плагины, но система не продукт с внешними расширениями; гибкости хватает настроек промптов (FR-19) |
 | Микросервисы | Отклонён | Избыточно для нагрузки A-06, дорого в эксплуатации (NFR-04) |
 | Событийная (брокер, хореография) | Отклонён в чистом виде | Нужен явный посредник со state machine для восстановления (NFR-03); взята топология «посредник» |
@@ -134,18 +136,18 @@ QA Factory — внутренний сервис отдела тестирова
 
 | Компонент | Роль | Технология | Покрываемые FR |
 |---|---|---|---|
-| Message Bus Adapter | Вход (аналог API Layer) + Events / Message Publisher | Celery tasks + kombu producer | Транспорт для FR-01, FR-02; публикация заданий для FR-11 |
-| Pipeline Orchestrator | Application Service | LangGraph StateGraph | FR-01, FR-02, FR-05 (BLOCKED), FR-15, FR-16; NFR-03 (повторы, восстановление) |
-| Pipeline Domain Model | Domain Model | Pydantic v2 | Правила переходов состояний, политика бюджета (NFR-04) |
-| Requirements Analyst Agent | Domain Service (агент) | Claude Agent SDK + промпт | FR-04, FR-05 |
-| Test Designer Agent | Domain Service (агент) | Claude Agent SDK + промпт | FR-07 |
-| Autotest Engineer Agent | Domain Service (агент) | Claude Agent SDK + промпт | FR-09, FR-10 |
-| Exploratory Agent | Domain Service (агент) | Claude Agent SDK + MCP-клиент | FR-12 |
-| Defect Analyst Agent | Domain Service (агент) | Claude Agent SDK + промпт | FR-13 |
-| LLM Gateway | Integration | Python, Anthropic SDK | FR-17; NFR-01 (маскирование), NFR-04 (учёт стоимости) |
-| Run Repository | Repository | SQLAlchemy 2.0 | FR-17 (журнал прогонов и вызовов LLM) |
-| Jira Adapter | Integration | httpx (REST-клиент) | FR-03, FR-05, FR-15, FR-16 |
-| Delivery Adapter | Integration | httpx + GitPython | FR-06, FR-09 |
+| Message Bus Adapter | Вход (аналог API Layer) + Events / Message Publisher | amqp091-go consumer + publisher | Транспорт для FR-01, FR-02; публикация заданий для FR-11 |
+| Pipeline Orchestrator | Application Service | Go, таблица переходов состояний | FR-01, FR-02, FR-05 (BLOCKED), FR-15, FR-16; NFR-03 (повторы, восстановление) |
+| Pipeline Domain Model | Domain Model | Go-пакет `domain` | Правила переходов состояний, политика бюджета (NFR-04) |
+| Requirements Analyst Agent | Domain Service (агент) | Go + anthropic-sdk-go, промпт + tool use | FR-04, FR-05 |
+| Test Designer Agent | Domain Service (агент) | Go + anthropic-sdk-go, промпт + tool use | FR-07 |
+| Autotest Engineer Agent | Domain Service (агент) | Go + anthropic-sdk-go, промпт + tool use | FR-09, FR-10 |
+| Exploratory Agent | Domain Service (агент) | anthropic-sdk-go + MCP Go SDK (клиент) | FR-12 |
+| Defect Analyst Agent | Domain Service (агент) | Go + anthropic-sdk-go, промпт + tool use | FR-13 |
+| LLM Gateway | Integration | Go, anthropic-sdk-go | FR-17; NFR-01 (маскирование), NFR-04 (учёт стоимости) |
+| Run Repository | Repository | pgx v5 | FR-17 (журнал прогонов и вызовов LLM) |
+| Jira Adapter | Integration | net/http (REST-клиент) | FR-03, FR-05, FR-15, FR-16 |
+| Delivery Adapter | Integration | net/http + git CLI | FR-06, FR-09 |
 
 **Связи и механизмы.** Сообщения из RabbitMQ приходят в Message Bus Adapter по AMQP 0-9-1; дальше всё внутри процесса — `in-process call`. Pipeline Orchestrator по очереди запускает агентов, каждый агент обращается к модели только через LLM Gateway (единая точка учёта токенов и маскирования), а Gateway пишет журнал вызова через Run Repository в PostgreSQL по SQL. Exploratory Agent управляет браузером в Test Runner по MCP (Streamable HTTP), Defect Analyst Agent читает артефакты прогона из MinIO по S3 API.
 
@@ -165,22 +167,22 @@ QA Factory — внутренний сервис отдела тестирова
 
 | Компонент | Роль | Технология | Покрываемые FR |
 |---|---|---|---|
-| Jira Webhook Controller | Controller / API Layer | FastAPI router | FR-01 |
-| Runs Controller | Controller / API Layer | FastAPI router | FR-02 |
-| Review Controller | Controller / API Layer | FastAPI router | FR-08, FR-14 |
-| Settings Controller | Controller / API Layer | FastAPI router | FR-19 |
-| Auth Guard | API Layer (сквозная проверка прав) | FastAPI dependency + Authlib | NFR-01; роли из A-07 |
-| Pipeline Command Service | Application Service | Python | FR-01, FR-02 (идемпотентность webhooks, лимит ≤ 3 параллельных прогонов) |
-| Review Service | Application Service | Python | FR-08, FR-14, FR-15 (обязательная причина отклонения, возобновление конвейера) |
-| Settings Service | Application Service | Python | FR-19 |
-| Pipeline Domain Model | Domain Model | Pydantic v2 (общий пакет с оркестратором) | Правила состояний (например, решение по багу допустимо только в `AWAITING_HUMAN`) |
-| Repositories | Repository | SQLAlchemy 2.0 | Хранение для FR-02, FR-08, FR-14, FR-19 |
-| Artifact Link Provider | Integration | boto3 (S3-клиент) | FR-14 (ссылки на скриншоты, видео, трейсы) |
-| Command Publisher | Events / Message Publisher | kombu producer | Публикация `pipeline.start` и `pipeline.resume` для FR-01, FR-02, FR-15 |
+| Jira Webhook Controller | Controller / API Layer | net/http handler | FR-01 |
+| Runs Controller | Controller / API Layer | net/http handler | FR-02 |
+| Review Controller | Controller / API Layer | net/http handler | FR-08, FR-14 |
+| Settings Controller | Controller / API Layer | net/http handler | FR-19 |
+| Auth Guard | API Layer (сквозная проверка прав) | net/http middleware, JWT (OIDC) | NFR-01; роли из A-07 |
+| Pipeline Command Service | Application Service | Go | FR-01, FR-02 (идемпотентность webhooks, лимит ≤ 3 параллельных прогонов) |
+| Review Service | Application Service | Go | FR-08, FR-14, FR-15 (обязательная причина отклонения, возобновление конвейера) |
+| Settings Service | Application Service | Go | FR-19 |
+| Pipeline Domain Model | Domain Model | Go-пакет `domain` (общий с оркестратором) | Правила состояний (например, решение по багу допустимо только в `AWAITING_HUMAN`) |
+| Repositories | Repository | pgx v5 + goose-миграции | Хранение для FR-02, FR-08, FR-14, FR-19 |
+| Artifact Link Provider | Integration | minio-go (S3-клиент) | FR-14 (ссылки на скриншоты, видео, трейсы) |
+| Command Publisher | Events / Message Publisher | Transactional Outbox + amqp091-go | Публикация `pipeline.start` и `pipeline.resume` для FR-01, FR-02, FR-15: команда пишется в таблицу `outbox` в одной транзакции с решением, фоновый relay отправляет её в RabbitMQ |
 
 **Связи и механизмы.** Web UI вызывает контроллеры по JSON/HTTPS, Jira — по webhook (HTTPS). Контроллеры Runs, Review и Settings перед обработкой вызывают Auth Guard, который проверяет JWT по ключам SSO (OIDC/JWKS); webhook-контроллер проверяет HMAC-подпись Jira сам. Остальные связи внутри контейнера — `in-process call`; наружу идут только SQL к PostgreSQL, S3 API к MinIO и AMQP-публикация в RabbitMQ.
 
-**Чем отличаются два контейнера.** Orchestrator Worker управляется сообщениями и работает минутами, его «вход» — потребитель очереди. API Service управляется HTTP-запросами и отвечает за доли секунды (NFR-02: ≤ 1 с), его вход — REST-контроллеры. Общая у них только доменная модель (пакет Pydantic), а общаются они исключительно через брокер.
+**Чем отличаются два контейнера.** Orchestrator Worker управляется сообщениями и работает минутами, его «вход» — потребитель очереди. API Service управляется HTTP-запросами и отвечает за доли секунды (NFR-02: ≤ 1 с), его вход — REST-контроллеры. Общая у них только доменная модель (Go-пакет `domain`), а общаются они исключительно через брокер.
 
 ---
 
