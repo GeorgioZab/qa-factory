@@ -1,0 +1,108 @@
+---
+title: QA Factory — модель Operational DB (PostgreSQL 16)
+---
+erDiagram
+  APP_USER {
+    bigint id PK "NOT NULL"
+    varchar(128) sso_subject UK "NOT NULL — идентификатор в SSO"
+    varchar(255) email UK "NOT NULL"
+    varchar(16) role "NOT NULL — qa | lead | admin"
+  }
+  TICKET {
+    bigint id PK "NOT NULL"
+    varchar(32) jira_key UK "NOT NULL — например SB-1234"
+    varchar(255) title "NOT NULL"
+    varchar(512) url "NULL"
+  }
+  PIPELINE_RUN {
+    bigint id PK "NOT NULL"
+    bigint ticket_id FK "NOT NULL"
+    bigint started_by FK "NULL — пусто при автозапуске"
+    varchar(32) state "NOT NULL — NEW … REPORTED, BLOCKED, FAILED"
+    numeric budget_usd "NOT NULL — (8,2), лимит $5"
+    timestamptz started_at "NOT NULL"
+    timestamptz finished_at "NULL"
+  }
+  STAGE_EXECUTION {
+    bigint id PK "NOT NULL"
+    bigint run_id FK "NOT NULL"
+    varchar(32) stage "NOT NULL — ingest, analyze, ..."
+    varchar(16) status "NOT NULL — running | done | failed"
+    smallint attempt "NOT NULL — номер попытки"
+    timestamptz started_at "NOT NULL"
+    timestamptz finished_at "NULL"
+    text error "NULL"
+  }
+  LLM_CALL {
+    bigint id PK "NOT NULL"
+    bigint stage_execution_id FK "NOT NULL"
+    varchar(64) model "NOT NULL"
+    integer input_tokens "NOT NULL"
+    integer output_tokens "NOT NULL"
+    numeric cost_usd "NOT NULL — (10,6)"
+    integer duration_ms "NOT NULL"
+    timestamptz created_at "NOT NULL"
+  }
+  TEST_CASE {
+    bigint id PK "NOT NULL"
+    bigint run_id FK "NOT NULL"
+    varchar(255) title "NOT NULL"
+    text steps "NOT NULL"
+    text expected "NOT NULL"
+    varchar(8) priority "NOT NULL — P1..P3"
+    varchar(32) acceptance_criterion "NOT NULL — ссылка на AC"
+    varchar(16) status "NOT NULL — draft | accepted | rejected"
+  }
+  FINDING {
+    bigint id PK "NOT NULL"
+    bigint run_id FK "NOT NULL"
+    bigint test_case_id FK "NULL — пусто для исследовательской проверки"
+    varchar(16) kind "NOT NULL — product_bug | flaky_test | env_issue"
+    varchar(255) title "NOT NULL"
+    text steps "NOT NULL"
+    text expected "NOT NULL"
+    text actual "NOT NULL"
+    varchar(16) status "NOT NULL — draft | confirmed | rejected"
+    varchar(32) jira_bug_key UK "NULL — после создания бага"
+  }
+  REVIEW_DECISION {
+    bigint id PK "NOT NULL"
+    bigint finding_id FK "NOT NULL, UNIQUE"
+    bigint reviewer_id FK "NOT NULL"
+    varchar(16) decision "NOT NULL — confirm | reject"
+    text reason "NULL, обязателен при reject"
+    timestamptz decided_at "NOT NULL"
+  }
+  ARTIFACT {
+    bigint id PK "NOT NULL"
+    bigint run_id FK "NOT NULL"
+    varchar(16) kind "NOT NULL — screenshot | video | trace | log"
+    varchar(512) s3_key UK "NOT NULL — путь в MinIO"
+    bigint size_bytes "NOT NULL"
+    timestamptz created_at "NOT NULL"
+  }
+  OUTBOX {
+    bigint id PK "NOT NULL"
+    varchar(64) queue "NOT NULL"
+    varchar(64) type "NOT NULL"
+    jsonb payload "NOT NULL"
+    timestamptz created_at "NOT NULL"
+    timestamptz published_at "NULL — пусто, пока не отправлено"
+  }
+  FINDING_ARTIFACT {
+    bigint finding_id PK, FK "NOT NULL"
+    bigint artifact_id PK, FK "NOT NULL"
+  }
+
+  TICKET ||--|{ PIPELINE_RUN : "1..* прогонов"
+  APP_USER |o--o{ PIPELINE_RUN : "0..1 запустил вручную"
+  PIPELINE_RUN ||--|{ STAGE_EXECUTION : "1..* этапов"
+  STAGE_EXECUTION ||--o{ LLM_CALL : "0..* вызовов LLM"
+  PIPELINE_RUN ||--o{ TEST_CASE : "0..* тест-кейсов"
+  PIPELINE_RUN ||--o{ FINDING : "0..* находок"
+  TEST_CASE |o--o{ FINDING : "0..1 тест-кейс"
+  FINDING ||--o| REVIEW_DECISION : "0..1 решение"
+  APP_USER ||--o{ REVIEW_DECISION : "принимает"
+  PIPELINE_RUN ||--o{ ARTIFACT : "0..* артефактов"
+  FINDING ||--o{ FINDING_ARTIFACT : "∗..∗ с ARTIFACT"
+  ARTIFACT ||--o{ FINDING_ARTIFACT : "∗..∗ с FINDING"

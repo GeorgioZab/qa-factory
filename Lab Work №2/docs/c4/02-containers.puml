@@ -15,10 +15,10 @@ Person(admin, "Администратор системы", "[SH-05]")
 
 System_Boundary(qaf, "QA Factory") {
   Container(spa, "Web UI", "SPA: React 18 + TypeScript + Vite", "Экраны приёмки тест-кейсов и баг-репортов, ручной запуск, статус прогонов, настройки")
-  Container(api, "API Service", "API: Python 3.12 / FastAPI", "REST для Web UI, приём webhooks Jira, проверка прав, постановка команд в очередь")
+  Container(api, "API Service", "API: Go 1.24 / net/http + pgx", "REST для Web UI, приём webhooks Jira, проверка прав, постановка команд в очередь")
   ContainerQueue(mq, "Message Broker", "Queue: RabbitMQ 3.13", "Очереди команд и событий: pipeline.commands, runner.jobs, runner.results")
-  Container(orch, "Orchestrator Worker", "Worker: Python 3.12 / Celery + LangGraph", "Машина состояний конвейера и LLM-агенты: анализ требований, тест-дизайн, генерация автотестов, анализ дефектов, отчёт")
-  Container(runner, "Test Runner", "Worker: Node.js 20 + Playwright, изолированный Docker-контейнер", "Прогоняет автотесты на стенде, держит сессию браузера для исследовательской проверки (Playwright MCP), собирает артефакты")
+  Container(orch, "Orchestrator Worker", "Worker: Go 1.24 / anthropic-sdk-go", "Машина состояний конвейера и LLM-агенты: анализ требований, тест-дизайн, генерация автотестов, анализ дефектов, отчёт")
+  Container(runner, "Test Runner", "Worker: Node.js 22 + TypeScript + Playwright, изолированный Docker-контейнер", "Прогоняет автотесты на стенде, держит сессию браузера для исследовательской проверки (Playwright MCP), собирает артефакты")
   ContainerDb(db, "Operational DB", "Database: PostgreSQL 16", "Прогоны и состояния этапов, тест-кейсы, находки, решения QA, журнал вызовов LLM, настройки")
   ContainerDb(s3, "Artifact Storage", "Object storage: MinIO (S3 API)", "Скриншоты, видео, трейсы Playwright, логи консоли и сети")
   Container(bi, "Metrics Dashboard", "BI: Metabase", "Дашборд эффективности: время, дефекты, точность, автономность, стоимость")

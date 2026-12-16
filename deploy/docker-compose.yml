@@ -1,0 +1,56 @@
+# Локальный стенд: docker compose -f deploy/docker-compose.yml up --build
+# UI: http://localhost:3000/?run=1   API: http://localhost:8080   RabbitMQ: http://localhost:15672 (guest/guest)
+name: qa-factory
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: qa_factory
+      POSTGRES_USER: qa_factory
+      POSTGRES_PASSWORD: qa_factory
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qa_factory"]
+      interval: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      retries: 20
+
+  # Разовая задача: миграции + демо-данные. Повторный запуск ничего не дублирует.
+  seed:
+    build: ../backend
+    entrypoint: ["/app/devseed"]
+    environment:
+      DATABASE_URL: postgres://qa_factory:qa_factory@postgres:5432/qa_factory?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    build: ../backend
+    environment:
+      DATABASE_URL: postgres://qa_factory:qa_factory@postgres:5432/qa_factory?sslmode=disable
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672/
+      DEV_TOKENS: qa-token=1:qa@example.com:qa,admin-token=2:admin@example.com:admin
+    ports: ["8080:8080"]
+    depends_on:
+      seed: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+
+  web:
+    build:
+      context: ../web
+      args:
+        VITE_DEV_TOKEN: qa-token
+    ports: ["3000:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:

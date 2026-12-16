@@ -11,26 +11,26 @@ title Диаграмма компонентов — контейнер API Servi
 Container(spa, "Web UI", "React 18 + TypeScript", "SPA для QA-инженера и администратора")
 System_Ext(jira, "Jira", "Отправляет webhooks")
 
-Container_Boundary(api, "API Service [Python 3.12 / FastAPI]") {
+Container_Boundary(api, "API Service [Go 1.24 / net/http]") {
   ' ---- API Layer ----
-  Component(c_hook, "Jira Webhook Controller", "Component: FastAPI router", "POST /webhooks/jira: проверка HMAC-подписи, фильтр событий «Ready for QA» / метка ai-qa. FR-01")
-  Component(c_runs, "Runs Controller", "Component: FastAPI router", "Ручной запуск конвейера или этапа, статус прогонов. FR-02")
-  Component(c_rev, "Review Controller", "Component: FastAPI router", "Приёмка тест-кейсов и решения по баг-репортам. FR-08, FR-14")
-  Component(c_set, "Settings Controller", "Component: FastAPI router", "Промпты, модели по этапам, лимиты (роль admin). FR-19")
-  Component(auth, "Auth Guard", "Component: FastAPI dependency + Authlib", "Проверка JWT от SSO и роли: qa / lead / admin. NFR-01")
+  Component(c_hook, "Jira Webhook Controller", "Component: net/http handler", "POST /webhooks/jira: проверка HMAC-подписи, фильтр событий «Ready for QA» / метка ai-qa. FR-01")
+  Component(c_runs, "Runs Controller", "Component: net/http handler", "Ручной запуск конвейера или этапа, статус прогонов. FR-02")
+  Component(c_rev, "Review Controller", "Component: net/http handler", "Приёмка тест-кейсов и решения по баг-репортам. FR-08, FR-14")
+  Component(c_set, "Settings Controller", "Component: net/http handler", "Промпты, модели по этапам, лимиты (роль admin). FR-19")
+  Component(auth, "Auth Guard", "Component: net/http middleware, JWT (OIDC)", "Проверка JWT от SSO и роли: qa / lead / admin. NFR-01")
 
   ' ---- Application Services ----
-  Component(s_cmd, "Pipeline Command Service", "Component: Python service", "Создаёт прогон, отсекает повторные webhooks (идемпотентность), держит лимит ≤ 3 параллельных прогонов. FR-01, FR-02")
-  Component(s_rev, "Review Service", "Component: Python service", "Применяет решения QA, обязательная причина отклонения, возобновляет конвейер. FR-08, FR-14, FR-15")
-  Component(s_set, "Settings Service", "Component: Python service", "Версионирует промпты и лимиты. FR-19")
+  Component(s_cmd, "Pipeline Command Service", "Component: Go service", "Создаёт прогон, отсекает повторные webhooks (идемпотентность), держит лимит ≤ 3 параллельных прогонов. FR-01, FR-02")
+  Component(s_rev, "Review Service", "Component: Go service", "Применяет решения QA, обязательная причина отклонения, возобновляет конвейер. FR-08, FR-14, FR-15")
+  Component(s_set, "Settings Service", "Component: Go service", "Версионирует промпты и лимиты. FR-19")
 
   ' ---- Domain ----
-  Component(domain, "Pipeline Domain Model", "Component: Pydantic v2, общий пакет", "Те же сущности и правила переходов, что в Orchestrator Worker")
+  Component(domain, "Pipeline Domain Model", "Component: Go-пакет domain, общий с оркестратором", "Те же сущности и правила переходов, что в Orchestrator Worker")
 
   ' ---- Repositories / Integrations / Events ----
-  Component(repo, "Repositories", "Component: SQLAlchemy 2.0", "RunRepository, ReviewRepository, SettingsRepository")
-  Component(links, "Artifact Link Provider", "Component: boto3 (S3 client)", "Подписанные ссылки на скриншоты, видео и трейсы для экрана баг-репорта. FR-14")
-  Component(pub, "Command Publisher", "Component: kombu producer", "Публикует команды pipeline.start / pipeline.resume")
+  Component(repo, "Repositories", "Component: pgx v5 + goose-миграции", "RunRepository, ReviewRepository, SettingsRepository")
+  Component(links, "Artifact Link Provider", "Component: minio-go (S3 client)", "Подписанные ссылки на скриншоты, видео и трейсы для экрана баг-репорта. FR-14")
+  Component(pub, "Command Publisher", "Component: Transactional Outbox + amqp091-go", "Пишет команды pipeline.start / pipeline.resume в таблицу outbox в той же транзакции; фоновый relay публикует их в RabbitMQ")
 }
 
 System_Ext(sso, "Корпоративный SSO", "OIDC-провайдер")
